@@ -1034,7 +1034,11 @@ SANADA < 大岩
     const o = snap.outcomes.find(x => x.id === opt.outcome);
     if (opt.winner === null) return o.name;
     const w = opt.winner === 'i' ? pair.i : pair.j;
-    return h('span', { class: w === focus ? 'me' : '' }, `${snap.names[w]} ${o.mark}`);
+    if (w === focus) return h('span', { class: 'me' }, `${snap.names[w]} ${o.mark}`);
+    // 対象選手が負ける結果は、勝者ではなく対象選手の側から「負け」として書く
+    const l = w === pair.i ? pair.j : pair.i;
+    if (l === focus) return h('span', { class: 'me-lose' }, `${snap.names[l]} ${o.loseMark}`);
+    return h('span', {}, `${snap.names[w]} ${o.mark}`);
   }
 
   const boardsDialog = (title, body) => openDialog(title, body, [{ label: '閉じる', cls: 'primary' }], { wide: true });

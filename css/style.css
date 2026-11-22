@@ -260,6 +260,7 @@ progress { width: min(100%, 320px); height: 10px; accent-color: var(--accent); }
 .pat td.mc { text-align: center; white-space: nowrap; }
 .pat td.any { color: var(--line); }
 .pat .me { color: var(--accent); font-weight: 700; }
+.pat .me-lose { color: var(--lose); font-weight: 700; }
 .pat tbody tr:first-child td { border-top: 0; }
 .stale { opacity: .45; }
 
