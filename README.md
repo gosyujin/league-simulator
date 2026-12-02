@@ -127,7 +127,7 @@ GitHub の API で取得できるのは **1つの Gist につき300ファイル�
 ローカルサーバーを立てて開くのがおすすめです。
 
 ```bash
-python3 -m http.server 8000
+python3 -m http.server 8803   # http://localhost:8803
 ```
 
 ## テスト
