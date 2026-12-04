@@ -6,6 +6,7 @@
   const M = window.LeagueModel;
   const G = window.LeagueGist;
   const B = window.LeagueBoards;
+  const IR = window.LeagueImageRead;
   const { pairKey } = E;
   const { fmt, fmtPts, namesOf, targetLabel, cellFromResult } = B;
 
@@ -660,7 +661,8 @@ SANADA < 大岩
     return h('section', { class: 'card' },
       h('div', { class: 'card-head' },
         h('h2', {}, '星取表'),
-        h('span', { class: 'hint' }, `消化 ${done} / ${total} 試合（残り ${total - done} 試合）` + (readonly ? '' : '。マスをクリックして結果を入力'))),
+        h('span', { class: 'hint' }, `消化 ${done} / ${total} 試合（残り ${total - done} 試合）` + (readonly ? '' : '。マスをクリックして結果を入力')),
+        readonly ? null : h('button', { class: 'btn small push', onclick: () => imageDialog(lg) }, '画像から読み取る')),
       h('div', { class: 'table-wrap' }, h('table', { class: 'star' }, h('thead', {}, head), h('tbody', {}, body))),
       h('div', { class: 'legend' }, '行の選手から見た結果:', legend, h('span', {}, '空欄 = 未実施')));
   }
@@ -701,6 +703,250 @@ SANADA < 大岩
         { label: '未実施に戻す', onClick: () => set(null) },
         { label: '閉じる' },
       ]);
+  }
+
+  // ─────────────────────────────────────────────
+  // 星取表の画像から結果を読み取る
+  // ─────────────────────────────────────────────
+
+  const IMAGE_MAX_SIDE = 2000;   // これより大きい画像は縮めてから読む(時間とメモリを抑える)
+
+  function loadImage(blob) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(blob);
+      const img = new Image();
+      img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('画像として開けませんでした')); };
+      img.src = url;
+    });
+  }
+
+  // 読み取った結果を、いまの結果に重ねたらどうなるか
+  //  picks: { win: 勝ち負けに使う結果の種類の id, draw: 引き分けに使う結果の種類の id }
+  function mergeImageRead(lg, read, picks) {
+    const ps = lg.participants;
+    const results = Object.assign({}, lg.results);
+    const count = { added: 0, changed: 0, same: 0, skipped: 0 };
+    for (const m of read.matches) {
+      const outcome = m.type === 'draw' ? picks.draw : picks.win;
+      if (!outcome) { count.skipped++; continue; }
+      const key = pairKey(ps[m.i].id, ps[m.j].id);
+      const res = m.type === 'draw' ? { outcome } : { outcome, winner: ps[m.winner].id };
+      const now = results[key];
+      if (!now) count.added++;
+      else if (now.outcome === res.outcome && now.winner === res.winner) count.same++;
+      else count.changed++;
+      results[key] = res;
+    }
+    // 画像では未実施なのに、すでに結果が入っている試合(消さずに残す)。読みが食い違う試合は別に知らせるので数えない
+    const inImage = new Set([...read.matches, ...read.conflicts].map(m => pairKey(ps[m.i].id, ps[m.j].id)));
+    count.kept = Object.keys(lg.results).filter(k => !inImage.has(k)).length;
+    return { results, count };
+  }
+
+  function imageDialog(lg) {
+    const ps = lg.participants;
+    const n = ps.length;
+    const decisive = lg.outcomes.filter(o => o.kind === 'decisive');
+    const shared = lg.outcomes.filter(o => o.kind === 'shared');
+    const pick = (list, test) => (list.find(test) || list[0] || {}).id || '';
+    const winSel = h('select', { 'aria-label': '勝ち負けとして入れる結果の種類', value: pick(decisive, o => o.simulate) },
+      decisive.map(o => h('option', { value: o.id }, `${o.mark}${o.loseMark} ${o.name}`)));
+    const drawSel = h('select', { 'aria-label': '引き分けとして入れる結果の種類', value: pick(shared, o => o.mark === '△' || o.id === 'draw') },
+      shared.map(o => h('option', { value: o.id }, `${o.mark} ${o.name}`)));
+    const picks = () => ({ win: winSel.value, draw: drawSel.value });
+
+    const canvas = h('canvas', { class: 'imgread-canvas', hidden: true, 'aria-label': '読み込んだ画像。ドラッグで表の範囲を指定できます' });
+    const tip = h('p', { class: 'muted', hidden: true, style: 'text-align:center; margin:4px 0 0; font-size:.85rem' },
+      '緑の枠が表とずれているときは、画像の上で結果のマス全体をドラッグして囲んでください(クリックすると自動に戻ります)。');
+    const out = h('div', { class: 'imgread-result' });
+    const show = (...kids) => { out.replaceChildren(); appendKids(out, kids); };   // 配列や null を混ぜて渡せるようにする
+    const file = h('input', { type: 'file', accept: 'image/*', 'aria-label': '星取表の画像' });
+    let source = null;   // 縮めたあとの画像(canvas)
+    let pixels = null;   // その画素
+    let read = null;
+    let merged = null;
+
+    // 画像の上に、読み取った枠(と、ドラッグ中の範囲)を重ねて描く
+    function paint(drag) {
+      const g = canvas.getContext('2d');
+      g.drawImage(source, 0, 0);
+      const line = Math.max(1.5, canvas.width / 500);
+      // 枠を描くのは、読み取り結果を出すときだけ(範囲を見つけられなかったときに、違う枠を見せない)
+      if (read && read.rect && !read.bigger && (read.ok || !read.auto) && !drag) {
+        const r = read.rect, cw = (r.x1 - r.x0) / n, ch = (r.y1 - r.y0) / n;
+        g.lineWidth = line; g.strokeStyle = '#00d26a';
+        g.beginPath();
+        for (let k = 0; k <= n; k++) {
+          g.moveTo(r.x0 + k * cw, r.y0); g.lineTo(r.x0 + k * cw, r.y1);
+          g.moveTo(r.x0, r.y0 + k * ch); g.lineTo(r.x1, r.y0 + k * ch);
+        }
+        g.stroke();
+        g.lineWidth = line * 2; g.strokeStyle = '#ffb300';
+        for (const c of read.conflicts) {
+          g.strokeRect(r.x0 + c.j * cw, r.y0 + c.i * ch, cw, ch);
+          g.strokeRect(r.x0 + c.i * cw, r.y0 + c.j * ch, cw, ch);
+        }
+      }
+      if (drag) {
+        g.lineWidth = line * 1.5; g.strokeStyle = '#00d26a'; g.setLineDash([line * 4, line * 3]);
+        g.strokeRect(drag.x0, drag.y0, drag.x1 - drag.x0, drag.y1 - drag.y0);
+        g.setLineDash([]);
+      }
+    }
+
+    const KIND = { win: '勝ち', lose: '負け', draw: '引き分け', none: '記号なし' };
+
+    function showResult() {
+      merged = null;
+      if (read.bigger) {
+        show(h('p', { class: 'notice' },
+          `画像の表は、このリーグ(${n}名)より参加者が多いようです。「設定」で参加者の人数と並びを画像に合わせてから、読み取り直してください。`));
+        return;
+      }
+      if (!read.rect || (read.auto && !read.ok)) {
+        show(h('p', { class: 'notice' },
+          '表の範囲を自動で見つけられませんでした。画像の上で、結果のマス全体(名前や勝ち点の列は含めない)をドラッグして囲んでください。'));
+        return;
+      }
+      const notes = [];
+      if (!read.ok) notes.push(h('p', { class: 'notice' }, '指定した範囲が星取表の形に合っていないようです。下の表が画像と違う場合は、範囲を指定し直してください。'));
+      if (!read.matches.length && !read.conflicts.length) {
+        show(notes, h('p', { class: 'notice' }, '勝ち負けの記号を読み取れませんでした。対応していないデザインか、範囲がずれている可能性があります。'));
+        return;
+      }
+      merged = mergeImageRead(lg, read, picks());
+      const c = merged.count;
+      if (read.conflicts.length) {
+        notes.push(h('div', { class: 'notice' },
+          `A対B と B対A の読みが食い違う試合が${read.conflicts.length}件あります。この試合は反映しません(画像の黄色い枠)。`,
+          h('ul', {}, read.conflicts.map(x => h('li', {},
+            `${ps[x.i].name} vs ${ps[x.j].name}: ${ps[x.i].name}の行は「${KIND[x.a]}」、${ps[x.j].name}の行は「${KIND[x.b]}」`)))));
+      }
+      if (c.skipped) notes.push(h('p', { class: 'notice' }, `入れ先の結果の種類がないため、${c.skipped}件は反映しません(「設定」で結果の種類を追加してください)。`));
+      if (c.kept) notes.push(h('p', { class: 'notice' }, `画像では未実施のマスに、入力済みの結果が${c.kept}件あります。これはそのまま残します。`));
+
+      const after = { participants: ps, outcomes: lg.outcomes, results: merged.results };
+      const conflictAt = new Set(read.conflicts.flatMap(x => [`${x.i},${x.j}`, `${x.j},${x.i}`]));
+      const ptsOf = new Map(computeStandings(after).rows.map(row => [row.p.id, row.pts]));
+      const table = h('table', { class: 'star mini' },
+        h('thead', {}, h('tr', {}, h('th', {}),
+          ps.map(p => h('th', { scope: 'col' }, h('div', { class: 'vname' }, p.name))),
+          h('th', { class: 'rk', scope: 'col' }, '勝ち点'))),
+        h('tbody', {}, ps.map((rp, r) => h('tr', {},
+          h('th', { scope: 'row', class: 'rname' }, rp.name),
+          ps.map((cp, col) => {
+            if (r === col) return h('td', { class: 'self' });
+            if (conflictAt.has(`${r},${col}`)) return h('td', { class: 'cell-conflict', title: `${rp.name} vs ${cp.name}: 読みが食い違うため反映しません` }, '!');
+            const info = cellInfo(after, r, col);
+            return h('td', { class: info.cls, title: `${rp.name} vs ${cp.name}: ${info.label}` }, info.text);
+          }),
+          h('td', { class: 'rk' }, fmtPts(ptsOf.get(rp.id)))))));
+
+      show(
+        h('p', {}, h('b', {}, `${read.matches.length}試合を読み取りました。`),
+          ` 新しく入る結果 ${c.added}件 / 今と違うので書き換える結果 ${c.changed}件 / 今と同じ ${c.same}件`),
+        notes,
+        h('div', { class: 'row' },
+          decisive.length ? h('label', { class: 'row' }, '勝ち負けとして入れる:', winSel) : null,
+          read.matches.some(m => m.type === 'draw') && shared.length ? h('label', { class: 'row' }, '△として入れる:', drawSel) : null),
+        h('p', { class: 'muted' }, '反映後の星取表です。勝ち点が画像と合っているか確かめてください。'),
+        h('div', { class: 'table-wrap' }, table));
+    }
+
+    function analyze(hint) {
+      try {
+        read = IR.read(pixels, n, hint);
+      } catch (e) {
+        read = null; merged = null;
+        show(h('p', { class: 'notice error' }, e.message));
+        return;
+      }
+      paint();
+      showResult();
+    }
+
+    async function open(blob) {
+      try {
+        const img = await loadImage(blob);
+        const scale = Math.min(1, IMAGE_MAX_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
+        source = document.createElement('canvas');
+        source.width = Math.max(1, Math.round(img.naturalWidth * scale));
+        source.height = Math.max(1, Math.round(img.naturalHeight * scale));
+        const g = source.getContext('2d', { willReadFrequently: true });
+        g.drawImage(img, 0, 0, source.width, source.height);
+        pixels = g.getImageData(0, 0, source.width, source.height);
+        canvas.width = source.width; canvas.height = source.height;
+        canvas.hidden = false; tip.hidden = false;
+        analyze();
+      } catch (e) {
+        show(h('p', { class: 'notice error' }, e.message));
+      }
+    }
+
+    // ドラッグで表の範囲を指定する
+    const toImage = e => {
+      const b = canvas.getBoundingClientRect();
+      return {
+        x: Math.max(0, Math.min(canvas.width, (e.clientX - b.left) * canvas.width / b.width)),
+        y: Math.max(0, Math.min(canvas.height, (e.clientY - b.top) * canvas.height / b.height)),
+      };
+    };
+    let from = null;
+    const dragRect = e => {
+      const p = toImage(e);
+      return { x0: Math.min(from.x, p.x), y0: Math.min(from.y, p.y), x1: Math.max(from.x, p.x), y1: Math.max(from.y, p.y) };
+    };
+    canvas.addEventListener('pointerdown', e => { from = toImage(e); canvas.setPointerCapture(e.pointerId); e.preventDefault(); });
+    canvas.addEventListener('pointermove', e => { if (from) paint(dragRect(e)); });
+    canvas.addEventListener('pointerup', e => {
+      if (!from) return;
+      const r = dragRect(e);
+      from = null;
+      // 小さすぎるドラッグ(ただのクリック)は、範囲の指定をやめて自動で探し直す
+      analyze(r.x1 - r.x0 < n * 6 || r.y1 - r.y0 < n * 6 ? undefined : r);
+    });
+    canvas.addEventListener('pointercancel', () => { from = null; if (source) paint(); });
+
+    const imageIn = items => [...(items || [])].find(f => f && f.type && f.type.startsWith('image/'));
+    file.addEventListener('change', () => { if (file.files[0]) open(file.files[0]); });
+    winSel.addEventListener('change', () => { if (read) showResult(); });
+    drawSel.addEventListener('change', () => { if (read) showResult(); });
+    const onPaste = e => {
+      const f = imageIn(e.clipboardData && e.clipboardData.files);
+      if (f) { e.preventDefault(); open(f); }
+    };
+    document.addEventListener('paste', onPaste);
+    dlg.addEventListener('close', () => document.removeEventListener('paste', onPaste), { once: true });
+
+    const drop = h('div', { class: 'imgread-drop' },
+      h('div', { class: 'row' }, file, h('span', { class: 'muted' }, 'ここに画像をドロップ、または Ctrl / ⌘ + V で貼り付けもできます')));
+    drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
+    drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+    drop.addEventListener('drop', e => {
+      e.preventDefault(); drop.classList.remove('over');
+      const f = imageIn(e.dataTransfer && e.dataTransfer.files);
+      if (f) open(f); else toast('画像ファイルをドロップしてください');
+    });
+
+    openDialog('画像から読み取る', [
+      h('p', { class: 'muted' },
+        `星取表の画像から、勝ち・負け・引き分けの記号を読み取ります。名前は読まないので、画像の並びがこのリーグの参加者(${n}名)と同じ順であることが前提です。`,
+        '画像はこの端末の中だけで処理し、どこにも送りません。'),
+      drop, canvas, tip, out,
+    ], [
+      { label: '閉じる' },
+      {
+        label: '反映する', cls: 'primary', onClick: () => {
+          if (!merged) { toast('まだ反映できる結果がありません'); return true; }
+          const c = merged.count;
+          if (!(c.added + c.changed)) { toast('今の星取表と同じ内容です'); return true; }
+          lg.results = merged.results;
+          save(); render();
+          toast(`${c.added + c.changed}試合の結果を反映しました`);
+        },
+      },
+    ], { wide: true });
   }
 
   function computeStandings(lg) {
