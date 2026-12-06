@@ -222,8 +222,10 @@
     const playoff = new Float64Array(n);
     const ties = new Map();
     let processed = 0;
+    // 終盤(全員の残り試合が少ない)だけ、全員分の「突破条件」も同じ列挙の中で集める
+    const ov = !sample && k > 0 && maxLeft(problem) <= SUMMARY_MAX_LEFT ? createOverview(problem) : null;
 
-    function leaf() {
+    function leaf(code) {
       rank();
       let seen = 0;
       for (let p = 0; p < n; p++) {
@@ -231,8 +233,10 @@
         hist[p * (n + 1) + s]++;
         if (s >= lo && e <= hi) {
           certain[p]++;
+          if (ov) ov.add(p, code, true);
         } else if (e >= lo && s <= hi) {
           playoff[p]++;
+          if (ov) ov.add(p, code, false);
           if (!(seen & (1 << s))) {
             seen |= 1 << s;
             let mask = 0;
@@ -267,7 +271,159 @@
       total, processed, lo, hi,
       hist, certain, playoff,
       ties: [...ties].map(([mask, count]) => ({ mask, count })),
+      overview: ov ? ov.finish() : null,
     };
+  }
+
+  // ─────────────────────────────────────────────
+  // 全員分の「突破条件」(終盤だけ)
+  // ─────────────────────────────────────────────
+
+  /**
+   * 参加者ごとに、自分の残り試合の結果で場合分けして「確定 / 決定戦 / 他の試合しだい / 可能性なし」を集める。
+   * run() の列挙の中から add(p, code, isCertain) を呼び、最後に finish() で次の形にまとめる。
+   *
+   * finish() の戻り値: 参加者ごとの配列
+   *   status  'done'=どの結果でも確定 / 'none'=可能性なし / 'open'=まだ決まっていない
+   *   own     自分の残り試合(pending の番号)
+   *   level   まとめ方の粗さ。0=need まで書く / 1=need を省く / 2=見込みだけでまとめる(文の数を抑えるため)
+   *   groups  同じ見込みになる「自分の結果」をまとめたもの。自分の勝ち点が多い順。前から順に読む
+   *     cls     'C'=確定 / 'CP'=確定か決定戦 / 'P'=決定戦 / 'O'=他の試合しだい / 'X'=可能性なし
+   *     result  'O' のとき入れた場合の中身: 'certain' / 'playoff' / 'both'(混ざる)
+   *     need    'O' のとき、入れる全パターンに共通する他の試合の結果(長さ k。制約のない試合と自分の試合は null)。
+   *             共通する結果が無いとき、OVERVIEW_MAX_NEED 試合を超えるときは null
+   *     exact   need を満たせば必ず入れる(必要十分)なら true
+   *     cases   このグループに入る自分の結果 [[結果番号]]
+   *     cubes   cases を短く言い直したもの [[結果番号の配列 | null(どれでもよい)]]。
+   *             前のグループで述べた結果を含んでもよい(「それ以外」の意味で読む)
+   *     rest    cubes が「どの結果でも(= ここまでに述べた以外すべて)」なら true
+   */
+  function createOverview(problem) {
+    const { n, pending, options } = problem;
+    const k = pending.length, m = options.length;
+    const full = (1 << m) - 1;
+    const own = Array.from({ length: n }, () => []);
+    pending.forEach((p, x) => { own[p.i].push(x); own[p.j].push(x); });
+    const nCases = own.map(o => Math.pow(m, o.length));
+    const certain = nCases.map(c => new Float64Array(c));
+    const playoff = nCases.map(c => new Float64Array(c));
+    const used = nCases.map(c => new Int32Array(c * k)); // used[p][場合*k + 試合] = 入れるパターンで出てきた結果の集合
+    const cur = new Int32Array(k);
+    let curCode = -1;
+
+    function add(p, code, isCertain) {
+      if (code !== curCode) {
+        let x = code;
+        for (let d = k - 1; d >= 0; d--) { cur[d] = x % m; x = (x - cur[d]) / m; }
+        curCode = code;
+      }
+      const o = own[p];
+      let c = 0;
+      for (let t = 0; t < o.length; t++) c = c * m + cur[o[t]];
+      if (isCertain) certain[p][c]++; else playoff[p][c]++;
+      const u = used[p], base = c * k;
+      for (let d = 0; d < k; d++) u[base + d] |= 1 << cur[d];
+    }
+
+    const bits = x => { let c = 0; while (x) { x &= x - 1; c++; } return c; };
+    const valsOf = mask => { const v = []; for (let x = 0; x < m; x++) if ((mask >> x) & 1) v.push(x); return v; };
+
+    function finishOne(p) {
+      const o = own[p];
+      const tail = Math.pow(m, k - o.length);
+      const mine = new Set(o);
+      const cases = [];
+      for (let c = 0; c < nCases[p]; c++) {
+        const digits = new Array(o.length);
+        let x = c;
+        for (let t = o.length - 1; t >= 0; t--) { digits[t] = x % m; x = (x - digits[t]) / m; }
+        const cert = certain[p][c], play = playoff[p][c], any = cert + play;
+        const cls = cert === tail ? 'C' : any === tail ? (cert ? 'CP' : 'P') : any === 0 ? 'X' : 'O';
+        const it = {
+          index: c, own: digits, cls, result: null, need: null, exact: false,
+          pts: digits.reduce((s, v, t) => s + (pending[o[t]].i === p ? options[v].pi : options[v].pj), 0),
+        };
+        if (cls === 'O') {
+          it.result = play === 0 ? 'certain' : cert === 0 ? 'playoff' : 'both';
+          let prod = 1, count = 0;
+          const need = new Array(k).fill(null);
+          for (let d = 0; d < k; d++) {
+            if (mine.has(d)) continue;
+            const u = used[p][c * k + d];
+            prod *= bits(u);
+            if (u !== full) { need[d] = valsOf(u); count++; }
+          }
+          // 共通する結果が多すぎると1行で読めないので、そのときは「他の試合しだい」とだけ伝える
+          if (count > 0 && count <= OVERVIEW_MAX_NEED) { it.need = need; it.exact = prod === any; }
+        }
+        it.key = [it.cls, it.result, it.exact, JSON.stringify(it.need)].join('|');
+        cases.push(it);
+      }
+      const status = cases.every(c => c.cls === 'C') ? 'done' : cases.every(c => c.cls === 'X') ? 'none' : 'open';
+      cases.sort((a, b) => b.pts - a.pts); // 安定ソートなので、同点は結果番号の順のまま
+
+      // 自分の結果の組(キューブ)をすべて挙げておく。own は多くても2試合なので総当たりで足りる
+      const cubes = [];
+      const build = (t, masks, list) => {
+        if (t === o.length) { cubes.push({ masks: masks.slice(), list: list.slice() }); return; }
+        for (let mask = 1; mask <= full; mask++) {
+          const next = [];
+          for (const base of list) for (const v of valsOf(mask)) next.push(base * m + v);
+          masks.push(mask);
+          build(t + 1, masks, next);
+          masks.pop();
+        }
+      };
+      build(0, [], [0]);
+
+      // level 0: 共通する結果(need)まで同じものをまとめる / 1: need を捨ててまとめる / 2: 見込み(cls)だけでまとめる
+      const groupsAt = level => {
+        const groups = [];
+        for (const c of cases) {
+          const key = level === 0 ? c.key : level === 1 ? c.cls + '|' + c.result : c.cls;
+          let g = groups.find(x => x.key === key);
+          if (!g) {
+            groups.push(g = {
+              key, cls: c.cls, result: c.result,
+              need: level === 0 ? c.need : null, exact: level === 0 && c.exact, items: [],
+            });
+          }
+          if (g.result !== c.result) g.result = 'both';
+          g.items.push(c);
+        }
+        const allowed = new Set(); // ここまでのグループで述べた結果(含めてもよい)
+        return groups.map(g => {
+          const todo = new Set(g.items.map(c => c.index));
+          for (const c of todo) allowed.add(c);
+          const picked = [];
+          while (todo.size) {
+            let best = null, bestGain = 0, bestSize = 0;
+            for (const cube of cubes) {
+              if (!cube.list.every(c => allowed.has(c))) continue;
+              const gain = cube.list.reduce((s, c) => s + (todo.has(c) ? 1 : 0), 0);
+              if (gain > bestGain || (gain === bestGain && gain > 0 && cube.list.length > bestSize)) {
+                best = cube; bestGain = gain; bestSize = cube.list.length;
+              }
+            }
+            picked.push(best.masks.map(mask => (mask === full ? null : valsOf(mask))));
+            for (const c of best.list) todo.delete(c);
+          }
+          return {
+            cls: g.cls, result: g.result, need: g.need, exact: g.exact,
+            cases: g.items.map(c => c.own),
+            cubes: picked,
+            rest: picked.length === 1 && picked[0].every(c => c === null),
+          };
+        });
+      };
+
+      // 文が多すぎると1行で読めないので、OVERVIEW_MAX_GROUPS に収まるまで粗くまとめ直す
+      let level = 0, groups = groupsAt(0);
+      while (groups.length > OVERVIEW_MAX_GROUPS && level < 2) groups = groupsAt(++level);
+      return { status, own: o, level, groups };
+    }
+
+    return { add, finish: () => own.map((_, p) => finishOne(p)) };
   }
 
   // ─────────────────────────────────────────────
@@ -364,6 +520,8 @@
   // ─────────────────────────────────────────────
 
   const SUMMARY_MAX_LEFT = 2;      // 全員の残り試合がこれ以下のときだけ、まとめを作る
+  const OVERVIEW_MAX_NEED = 3;     // 突破条件の1行に書く「他の試合の結果」は、この試合数まで
+  const OVERVIEW_MAX_GROUPS = 4;   // 突破条件の1行に並べる文は、この数まで(超えたら粗くまとめ直す)
   const MINIMIZE_MAX_CUBES = 500;  // これより細かく割れる集合は、短く言い直せないので諦める
 
   /**
@@ -644,7 +802,7 @@
     return left.reduce((a, b) => Math.max(a, b), 0);
   }
 
-  const api = { SCALE, SUMMARY_MAX_LEFT, pairKey, compile, countPatterns, run, detail, buildCubes, minimize, maxLeft, makeRanker };
+  const api = { SCALE, SUMMARY_MAX_LEFT, OVERVIEW_MAX_NEED, pairKey, compile, countPatterns, run, detail, buildCubes, minimize, maxLeft, makeRanker };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.LeagueEngine = api;
 })(typeof self !== 'undefined' ? self : globalThis);

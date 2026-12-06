@@ -1184,6 +1184,8 @@ SANADA < 大岩
     }
     const wrap = node => (stale ? h('div', { class: 'stale' }, node) : node);
 
+    const overview = cardOverview(snap, result, sim, lg.name);
+    if (overview) cards.push(wrap(overview));
     cards.push(wrap(cardChances(snap, result, sim)));
     if (sim.detailFor !== null) cards.push(wrap(cardDetail(snap, result, sim)));
     if (result.ties.length) cards.push(wrap(cardTies(snap, result)));
@@ -1235,6 +1237,137 @@ SANADA < 大岩
                 }, '条件を見る')) : null));
         })))),
       sample ? h('p', { class: 'muted', style: 'margin:8px 0 0' }, '概算のため件数は目安です。残り試合が減ると全パターンの計算と条件の一覧が使えます。') : null);
+  }
+
+  // ── 突破条件(全員分。終盤だけ) ──
+
+  // 自分の試合の結果を「ファレ・オーエンズに勝ち」のように書く。opts はその試合で取り得る結果番号
+  function ownLiteral(snap, p, x, opts) {
+    const pair = snap.problem.pending[x];
+    const opp = pair.i === p ? pair.j : pair.i;
+    let shared = true;
+    const word = v => {
+      const opt = snap.problem.options[v];
+      const o = outcomeOf(snap, opt.outcome);
+      if (opt.winner === null) return o.name;
+      shared = false;
+      return (opt.winner === 'i' ? pair.i : pair.j) === p ? o.name : loseName(o);
+    };
+    const but = exceptOne(snap, opts);
+    const text = but === null ? opts.map(word).join('か') : `${word(but)}以外`;
+    return `${snap.names[opp]}${shared ? 'と' : 'に'}${text}`;
+  }
+
+  // 「1つの結果だけを除く」組なら、その除かれた結果番号(「負け以外」のように短く書ける)。そうでなければ null
+  function exceptOne(snap, opts) {
+    const m = snap.problem.options.length;
+    if (opts.length < 2 || opts.length !== m - 1) return null;
+    for (let v = 0; v < m; v++) if (!opts.includes(v)) return v;
+    return null;
+  }
+
+  // 他の試合の結果を「GBH 勝ち」のように書く。その選手の残り試合が複数あるときだけ相手も添える
+  function otherLiteral(snap, left, x, opts) {
+    const { names } = snap;
+    const pair = snap.problem.pending[x];
+    const word = v => {
+      const opt = snap.problem.options[v];
+      const o = outcomeOf(snap, opt.outcome);
+      if (opt.winner === null) return `${names[pair.i]} vs ${names[pair.j]} ${o.name}`;
+      const w = opt.winner === 'i' ? pair.i : pair.j;
+      const l = w === pair.i ? pair.j : pair.i;
+      return `${names[w]} ${o.name}` + (left[w] > 1 ? `(vs ${names[l]})` : '');
+    };
+    const but = exceptOne(snap, opts);
+    return but === null ? opts.map(word).join(' か ') : `${word(but)}以外`;
+  }
+
+  /**
+   * 1人分の突破条件を1行の文にする。pl は E.run の overview の1人分。
+   * 自分の結果ごとのグループを前から順に「〜で確定。〜の上で他力で突破可能。それ以外は終わり」とつなぐ。
+   */
+  function overviewLine(snap, pl, p) {
+    const { problem, target } = snap;
+    const exactRank = target.mode === 'exact';
+    const label = exactRank ? `${target.n}位` : `${target.n}位以内`;
+    if (pl.status === 'none') return '可能性なし';
+    if (pl.status === 'done') return `既に${label}確定`;
+
+    const left = new Array(problem.n).fill(0);
+    for (const q of problem.pending) { left[q.i]++; left[q.j]++; }
+    const isLoss = (x, v) => {
+      const opt = problem.options[v], pair = problem.pending[x];
+      return opt.winner !== null && (opt.winner === 'i' ? pair.i : pair.j) !== p;
+    };
+    const resultWord = { certain: '確定', playoff: '決定戦', both: '確定か決定戦' };
+
+    return pl.groups.map(g => {
+      const needText = g.need
+        ? g.need.map((c, x) => (c ? otherLiteral(snap, left, x, c) : null)).filter(Boolean).join('、') : '';
+      const out = g.cls === 'X', open = g.cls === 'O';
+      let body, comma = '';
+      if (g.cls === 'C') body = '確定';
+      else if (g.cls === 'CP') body = '確定か決定戦';
+      else if (g.cls === 'P') body = '決定戦';
+      else if (out) body = '終わり';
+      else if (g.exact) { body = `${needText}なら${resultWord[g.result]}`; comma = '、'; }   // 必要十分な条件が1つに書ける
+      else {
+        body = g.result === 'playoff' ? '他力で決定戦の可能性あり' : exactRank ? `他力で${label}の可能性あり` : '他力で突破可能';
+        if (needText) body += `（${needText}が必須）`;
+      }
+
+      if (!pl.own.length) return `全試合終了。${body}`;
+      if (g.rest) {
+        if (pl.groups.length === 1) return `自分の結果に関係なく${comma}${body}`;
+        // 残り1試合で、残った結果が負けだけなら「負けたら / 負けても」と書く
+        if (pl.own.length === 1 && g.cases.every(c => isLoss(pl.own[0], c[0]))) return out ? '負けたら終わり' : `負けても${comma}${body}`;
+        return `それ以外は${comma}${body}`;
+      }
+      const lits = g.cubes.map(cube => cube
+        .map((c, t) => (c ? ownLiteral(snap, p, pl.own[t], c) : null)).filter(Boolean).join('、')).join('、または ');
+      return out ? `${lits}なら終わり` : open ? `${lits}の上で${comma}${body}` : `${lits}で${body}`;
+    }).join('。');
+  }
+
+  function copyText(text) {
+    const done = () => toast('コピーしました');
+    const fallback = () => {
+      const ta = h('textarea', { style: 'position:fixed;opacity:0' });
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      let ok = false;
+      try { ok = document.execCommand('copy'); } catch (_) { /* 下で知らせる */ }
+      ta.remove();
+      toast(ok ? 'コピーしました' : 'コピーできませんでした');
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, fallback);
+    else fallback();
+  }
+
+  // 全員分の突破条件を1枚にまとめる。SNSや掲示板にそのまま貼れる長さにする
+  function cardOverview(snap, result, sim, leagueName) {
+    const ov = result.overview;
+    if (!ov) return null;
+    const label = targetLabel(snap.target);
+    const title = snap.target.mode === 'exact' ? `${label}になる条件` : '突破条件';
+    const rows = chanceRows(snap.names, result).map(r => ({ name: r.name, status: ov[r.p].status, text: overviewLine(snap, ov[r.p], r.p) }));
+    const k = snap.problem.pending.length;
+    const copy = () => copyText(
+      [`${leagueName ? `【${leagueName}】` : ''}${title}（${label}・残り${k}試合）`]
+        .concat(rows.map(r => `${r.name}：${r.text}`)).join('\n'));
+
+    return h('section', { class: 'card', id: 'overview' },
+      h('div', { class: 'card-head' },
+        h('h2', {}, title),
+        h('span', { class: 'hint' }, `${label}に入る条件を、全員ぶん1行ずつ（残り ${k} 試合）`),
+        sim.static ? null : h('button', { class: 'btn small push', onclick: copy }, 'コピー')),
+      h('div', { class: 'table-wrap' }, h('table', { class: 'ov' }, h('tbody', {},
+        rows.map(r => h('tr', { class: r.status === 'none' ? 'dim' : '' },
+          h('th', { scope: 'row' }, r.name),
+          h('td', {}, r.status === 'done' ? h('span', { class: 'chip ok' }, r.text) : r.text)))))),
+      h('p', { class: 'muted', style: 'margin:8px 0 0' },
+        '「他力」は、他の試合の結果しだいという意味です。細かい条件は、下の表の「条件を見る」で確認できます。'));
   }
 
   function cardDistribution(snap, result, sim) {
@@ -1679,7 +1812,7 @@ SANADA < 大岩
         fact(k === 0 ? '1' : fmtBig(total), '全結果パターン')),
       rulesNote());
 
-    const cards = [cond, cardChances(snap, result, { static: true, detailFor: null })];
+    const cards = [cond, cardOverview(snap, result, { static: true }, name), cardChances(snap, result, { static: true, detailFor: null })];
     for (const row of chanceRows(names, result)) {
       if (!details.has(row.p)) continue;
       cards.push(cardDetail(snap, result, {

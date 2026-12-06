@@ -218,6 +218,118 @@ test('まとめ: 序盤(誰かの残り試合が3戦以上)では作らない', 
   assert.strictEqual(E.detail(p, { focus: 0, lo: 1, hi: 2 }).summary, null);
 });
 
+// ── 全員分の突破条件(終盤だけ) ──
+test('突破条件: 3人総当たり・全員残り2戦のグループ分けが手計算と合う', () => {
+  // 未実施は A-B(0), A-C(1), B-C(2)。1位を狙う A:
+  //  2勝: 確定 / B に勝ち C に負け: B が C に勝てば三すくみで決定戦 / B に負け C に勝ち: C が B に勝てば決定戦 / 2敗: 終わり
+  const p = problemOf(league(['A', 'B', 'C'], []));
+  const ov = E.run(p, { mode: 'exhaustive', lo: 1, hi: 1 }).overview;
+  assert.strictEqual(ov.length, 3);
+  assert.strictEqual(ov[0].status, 'open');
+  assert.deepStrictEqual(ov[0].own, [0, 1]);
+  assert.deepStrictEqual(ov[0].groups, [
+    { cls: 'C', result: null, need: null, exact: false, cases: [[0, 0]], cubes: [[[0], [0]]], rest: false },
+    // 2勝は前のグループで述べたので「B に勝ち」だけで足りる
+    { cls: 'O', result: 'playoff', need: [null, null, [0]], exact: true, cases: [[0, 1]], cubes: [[[0], null]], rest: false },
+    { cls: 'O', result: 'playoff', need: [null, null, [1]], exact: true, cases: [[1, 0]], cubes: [[null, [0]]], rest: false },
+    { cls: 'X', result: null, need: null, exact: false, cases: [[1, 1]], cubes: [[null, null]], rest: true },
+  ]);
+});
+
+test('突破条件: 決まっている選手は done / none になる', () => {
+  // A は2勝で全日程終了、B-C だけ未実施。1位は A で確定、B と C は届かない
+  const p = problemOf(league(['A', 'B', 'C'], [
+    { a: 'A', b: 'B', outcome: 'win', winner: 'A' },
+    { a: 'A', b: 'C', outcome: 'win', winner: 'A' },
+  ]));
+  const ov = E.run(p, { mode: 'exhaustive', lo: 1, hi: 1 }).overview;
+  assert.deepStrictEqual(ov.map(x => x.status), ['done', 'none', 'none']);
+  assert.deepStrictEqual(ov[0].own, []);
+  assert.deepStrictEqual(ov[0].groups.map(g => [g.cls, g.rest]), [['C', true]]);
+});
+
+test('突破条件: 全員分の集計が、1人ずつ調べた条件(detail)と一致する', () => {
+  const names = 'ABCDEF'.split('');
+  const left = new Set(['A|B', 'C|D', 'E|F', 'A|C', 'B|E', 'D|F']);
+  const matches = [];
+  for (let i = 0; i < 6; i++) for (let j = i + 1; j < 6; j++) {
+    if (left.has(names[i] + '|' + names[j])) continue;
+    matches.push({ a: names[i], b: names[j], outcome: 'win', winner: (i * 7 + j * 3) % 5 < 3 ? names[i] : names[j] });
+  }
+  const same = (a, b) => a.length === b.length && a.every((v, x) => v === b[x]);
+  const inCube = (cube, own) => cube.every((c, t) => c === null || c.includes(own[t]));
+  let openGroups = 0, needShown = 0;
+  const levels = new Set();
+  for (const outs of [M.defaultOutcomes(), M.defaultOutcomes().map(o => Object.assign(o, { simulate: o.id === 'win' || o.id === 'draw' }))]) {
+    const p = problemOf(league(names, matches, outs));
+    const m = p.options.length, k = p.pending.length;
+    for (const [lo, hi] of [[1, 1], [1, 2], [1, 3], [2, 2]]) {
+      const r = E.run(p, { mode: 'exhaustive', lo, hi });
+      for (let focus = 0; focus < p.n; focus++) {
+        const pl = r.overview[focus];
+        const d = E.detail(p, { focus, lo, hi });
+        const s = d.summary;
+        assert.deepStrictEqual(pl.own, d.order.slice(0, s.own), '自分の試合は pending の順');
+        const any = r.certain[focus] + r.playoff[focus];
+        assert.strictEqual(pl.status, r.certain[focus] === r.total ? 'done' : any === 0 ? 'none' : 'open');
+        assert.strictEqual(pl.groups.reduce((t, g) => t + g.cases.length, 0), s.cases.length, 'グループは場合分けを過不足なく分ける');
+
+        const inCodes = d.certain.rows.concat(d.playoffs.flatMap(g => g.rows)).flatMap(row => codesOf(row.cells, m));
+        const digitsOf = code => { const out = new Array(k); let x = code; for (let v = k - 1; v >= 0; v--) { out[v] = x % m; x = Math.floor(x / m); } return out; };
+        const said = [];   // ここまでのグループで述べた自分の結果
+        for (const g of pl.groups) {
+          for (const own of g.cases) {
+            const c = s.cases.find(x => same(x.own, own));
+            const tot = c.certain + c.playoff;
+            const cls = c.certain === s.tail ? 'C' : tot === s.tail ? (c.certain ? 'CP' : 'P') : tot === 0 ? 'X' : 'O';
+            assert.strictEqual(g.cls, cls, `focus=${focus} ${lo}-${hi} own=${own}`);
+            if (cls !== 'O') continue;
+            const result = c.playoff === 0 ? 'certain' : c.certain === 0 ? 'playoff' : 'both';
+            // level 2 は見込みだけでまとめるので、中身が混ざったグループは 'both' になる
+            assert.ok(g.result === result || (pl.level === 2 && g.result === 'both'));
+            // need は、この場合に入れる全パターンに共通する結果で、それより狭くも広くもない
+            const mine = inCodes.map(digitsOf).filter(dg => same(dg.slice(0, s.own), own));
+            assert.strictEqual(mine.length, tot);
+            let prod = 1, count = 0;
+            const need = new Array(k).fill(null);
+            for (let v = s.own; v < k; v++) {
+              const seen = [...new Set(mine.map(dg => dg[v]))].sort((a, b) => a - b);
+              prod *= seen.length;
+              if (seen.length < m) { need[d.order[v]] = seen; count++; }
+            }
+            // 共通する結果が多すぎるときは、1行に書けないので出さない
+            const shown = pl.level === 0 && count > 0 && count <= E.OVERVIEW_MAX_NEED;
+            assert.deepStrictEqual(g.need, shown ? need : null);
+            assert.strictEqual(g.exact, shown && prod === tot);
+            if (shown) needShown++;
+          }
+          if (g.cls === 'O') openGroups++;
+          // cubes は、このグループの結果を言い尽くし、後ろのグループの結果にははみ出さない
+          said.push(...g.cases);
+          for (const own of g.cases) assert.ok(g.cubes.some(cube => inCube(cube, own)), '言い直しから漏れた結果がある');
+          for (const c of s.cases) {
+            if (g.cubes.some(cube => inCube(cube, c.own))) assert.ok(said.some(own => same(own, c.own)), '後ろのグループの結果を含んでいる');
+          }
+          assert.strictEqual(g.rest, g.cubes.length === 1 && g.cubes[0].every(c => c === null));
+        }
+        // 文が多すぎるときだけ、粗くまとめ直す
+        assert.ok(pl.groups.length <= 4 || pl.level === 2);
+        levels.add(pl.level);
+      }
+    }
+  }
+  console.log(`     他力のグループ ${openGroups} / need あり ${needShown} / level ${[...levels].sort().join(',')}`);
+  assert.ok(openGroups > 20 && needShown > 5, '他の試合しだいのグループを十分に検証できている');
+  assert.ok(levels.has(0) && levels.has(1), 'まとめ直しのあり・なしの両方を検証できている');
+});
+
+test('突破条件: 序盤とランダム抽出では作らない', () => {
+  const early = problemOf(league(['A', 'B', 'C', 'D'], []));
+  assert.strictEqual(E.run(early, { mode: 'exhaustive', lo: 1, hi: 2 }).overview, null);
+  const late = problemOf(league(['A', 'B', 'C'], []));
+  assert.strictEqual(E.run(late, { mode: 'sample', sampleN: 100, seed: 1, lo: 1, hi: 1 }).overview, null);
+});
+
 // ── 元のCLI(league.js)との突き合わせ ──
 function parseCliDistribution(out, n) {
   const hist = {};
