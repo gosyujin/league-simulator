@@ -668,9 +668,11 @@ SANADA < 大岩
       h('div', { class: 'legend' }, '行の選手から見た結果:', legend, h('span', {}, '空欄 = 未実施')));
   }
 
-  // 「勝ち」の裏側の呼び名（勝ち→負け、反則勝ち→反則負け）。「勝」を含まない名前は「〜(負け側)」
+  // 「勝ち」の裏側の呼び名（勝ち→負け、反則勝ち→反則負け、不戦勝→不戦敗）。「勝」で終わらない名前は「〜で負け」
   function loseName(o) {
-    return /勝ち?$/.test(o.name) ? o.name.replace(/勝ち?$/, '負け') : `${o.name}(負け側)`;
+    if (/勝ち$/.test(o.name)) return o.name.replace(/勝ち$/, '負け');
+    if (/勝$/.test(o.name)) return o.name.replace(/勝$/, '敗');
+    return `${o.name}で負け`;
   }
 
   function matchDialog(lg, a, b) {
@@ -1276,23 +1278,25 @@ SANADA < 大岩
         h('tbody', {}, rows))));
   }
 
-  function optionNode(snap, pair, optIndex, focus) {
+  // byName: 星取表の記号(○●)ではなく、結果の種類の名前(勝ち・負け)で書く。まとめの文章で使う
+  function optionNode(snap, pair, optIndex, focus, byName) {
     const opt = snap.problem.options[optIndex];
     const o = snap.outcomes.find(x => x.id === opt.outcome);
     if (opt.winner === null) return o.name;
+    const won = byName ? o.name : o.mark;
     const w = opt.winner === 'i' ? pair.i : pair.j;
-    if (w === focus) return h('span', { class: 'me' }, `${snap.names[w]} ${o.mark}`);
+    if (w === focus) return h('span', { class: 'me' }, `${snap.names[w]} ${won}`);
     // 対象選手が負ける結果は、勝者ではなく対象選手の側から「負け」として書く
     const l = w === pair.i ? pair.j : pair.i;
-    if (l === focus) return h('span', { class: 'me-lose' }, `${snap.names[l]} ${o.loseMark}`);
-    return h('span', {}, `${snap.names[w]} ${o.mark}`);
+    if (l === focus) return h('span', { class: 'me-lose' }, `${snap.names[l]} ${byName ? loseName(o) : o.loseMark}`);
+    return h('span', {}, `${snap.names[w]} ${won}`);
   }
 
-  // 1試合ぶんの条件。「毘沙門 ○ (vs ファレ・オーエンズ)」のように、どの試合かが分かるよう相手も添える
+  // 1試合ぶんの条件。「毘沙門 勝ち (vs ファレ・オーエンズ)」のように、どの試合かが分かるよう相手も添える
   function literalNode(snap, pair, opts, focus) {
     const { names } = snap;
     const nodes = [];
-    opts.forEach((o, i) => { if (i) nodes.push(' / '); nodes.push(optionNode(snap, pair, o, focus)); });
+    opts.forEach((o, i) => { if (i) nodes.push(' / '); nodes.push(optionNode(snap, pair, o, focus, true)); });
     const first = snap.problem.options[opts[0]];
     let vs = `${names[pair.i]} vs ${names[pair.j]}`;
     if (opts.length === 1 && first.winner !== null) {
