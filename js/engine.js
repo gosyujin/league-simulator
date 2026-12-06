@@ -281,15 +281,19 @@
    * 行の count を合計すると元のパターン数に一致する。
    */
   function buildCubes(codes, k, m, maxRows) {
-    const count = codes.length;
-    if (!count) return { rows: [], truncated: false };
+    if (!codes.length) return { rows: [], truncated: false };
+    const res = walkCubes(buildMdd(codes, k, m), k, m, maxRows);
+    res.rows.sort((a, b) => b.count - a.count);
+    return res;
+  }
 
+  // 昇順の code の集合を MDD(同じ後続を持つ枝を束ねた決定グラフ)にする。ノード 0=偽(該当なし), 1=真(全部満たす)
+  function buildMdd(codes, k, m) {
     const pw = new Array(k);
     if (k > 0) pw[k - 1] = 1;
     for (let L = k - 2; L >= 0; L--) pw[L] = pw[L + 1] * m;
     const digit = (c, L) => Math.floor(c / pw[L]) % m;
 
-    // ノード 0=偽(該当なし), 1=真(全部満たす)
     const level = [k, k];
     const kids = [null, null];
     const unique = new Map();
@@ -317,7 +321,13 @@
       return id;
     }
 
-    const root = build(0, 0, count);
+    const root = codes.length ? build(0, 0, codes.length) : 0;
+    return { root, level, kids };
+  }
+
+  // MDD の「真」に着く経路を、互いに重ならない条件(キューブ)として列挙する
+  function walkCubes(mdd, k, m, maxRows) {
+    const { root, level, kids } = mdd;
     const rows = [];
     let truncated = false;
     const cells = new Array(k).fill(null);
@@ -345,15 +355,221 @@
       }
       cells[nl] = null;
     }
-    walk(root, 0, 1);
-    rows.sort((a, b) => b.count - a.count);
+    if (root !== 0) walk(root, 0, 1);
     return { rows, truncated };
+  }
+
+  // ─────────────────────────────────────────────
+  // 条件のまとめ（終盤用）
+  // ─────────────────────────────────────────────
+
+  const SUMMARY_MAX_LEFT = 2;      // 全員の残り試合がこれ以下のときだけ、まとめを作る
+  const MINIMIZE_MAX_CUBES = 500;  // これより細かく割れる集合は、短く言い直せないので諦める
+
+  /**
+   * codes(昇順)が表す集合を、できるだけ少なく短い条件の「いずれか」で言い直す。
+   * buildCubes は行同士が重ならないように割るが、ここでは重なりを許すので、
+   * 「この試合はどちらでもよい」を条件ごとに最大まで広げられる(行数も1行の長さも減る)。
+   *   1. 重ならない条件から始めて、試合を1つずつ「どの結果でもよい」に広げる(集合からはみ出さない範囲で)
+   *   2. 他の条件の組み合わせで言い尽くされている条件を取り除く
+   * 戻り値: { list:[cells], more } (list は広い条件から maxTerms 件、more は残りの件数)
+   *         条件が多すぎて扱えないときは { list:null, more:0 }
+   */
+  function minimize(codes, k, m, maxTerms) {
+    const mdd = buildMdd(codes, k, m);
+    const base = walkCubes(mdd, k, m, MINIMIZE_MAX_CUBES);
+    if (base.truncated) return { list: null, more: 0 };
+    const { root, level, kids } = mdd;
+    const full = (1 << m) - 1;
+    const bits = x => { let c = 0; while (x) { x &= x - 1; c++; } return c; };
+
+    // cube(試合ごとの「取り得る結果」のビット集合)が、集合に完全に含まれるか
+    function inside(cube) {
+      const memo = new Map();
+      const go = id => {
+        if (id < 2) return id === 1;
+        let r = memo.get(id);
+        if (r !== undefined) return r;
+        r = true;
+        const mask = cube[level[id]], ch = kids[id];
+        for (let v = 0; v < m && r; v++) if (((mask >> v) & 1) && !go(ch[v])) r = false;
+        memo.set(id, r);
+        return r;
+      };
+      return go(root);
+    }
+
+    function expand(start, order) {
+      const c = start.slice();
+      for (const L of order) {
+        if (c[L] === full) continue;
+        const keep = c[L];
+        c[L] = full;
+        if (inside(c)) continue;
+        c[L] = keep;
+        if (bits(keep) >= m - 1) continue;
+        for (let v = 0; v < m; v++) {
+          if ((c[L] >> v) & 1) continue;
+          c[L] |= 1 << v;
+          if (!inside(c)) c[L] &= ~(1 << v);
+        }
+      }
+      return c;
+    }
+
+    const within = (a, b) => a.every((x, L) => (x & b[L]) === x);
+    const sizeOf = c => c.reduce((s, x) => s * bits(x), 1);
+    const lits = c => c.reduce((s, x) => s + (x === full ? 0 : 1), 0);
+
+    const fwd = Array.from({ length: k }, (_, L) => L);
+    const rev = fwd.slice().reverse();
+    let primes = [];
+    base.rows.sort((a, b) => b.count - a.count);
+    for (const row of base.rows) {
+      const cube = row.cells.map(c => (c ? c.reduce((s, v) => s | (1 << v), 0) : full));
+      if (primes.some(p => within(cube, p))) continue;
+      const a = expand(cube, fwd), b = expand(cube, rev);
+      primes.push(sizeOf(b) > sizeOf(a) ? b : a);
+    }
+
+    // cube が list の条件の合わせ技で言い尽くされているか(分割して確かめる)。
+    // 手間がかかりすぎたら「いない」扱いにする(条件が余分に残るだけで、内容は正しいまま)
+    let budget = 2000000;
+    function covered(cube, list) {
+      budget -= list.length;
+      if (budget < 0) return false;
+      const rel = [];
+      for (const o of list) {
+        let hit = true, all = true;
+        for (let L = 0; L < k && hit; L++) {
+          const x = o[L] & cube[L];
+          if (!x) hit = false;
+          else if (x !== cube[L]) all = false;
+        }
+        if (!hit) continue;
+        if (all) return true;
+        rel.push(o);
+      }
+      if (!rel.length) return false;
+      let L = 0;
+      while ((rel[0][L] & cube[L]) === cube[L]) L++;
+      const a = cube.slice(), b = cube.slice();
+      a[L] = cube[L] & rel[0][L];
+      b[L] = cube[L] & ~rel[0][L];
+      return covered(a, rel) && covered(b, rel);
+    }
+
+    const size = primes.map(sizeOf);
+    const alive = primes.map(() => true);
+    const bySmall = primes.map((_, i) => i).sort((x, y) => size[x] - size[y]);
+    for (const i of bySmall) {
+      alive[i] = false;
+      if (!covered(primes[i], primes.filter((_, j) => alive[j]))) alive[i] = true;
+    }
+    primes = primes.filter((_, i) => alive[i]);
+    primes.sort((a, b) => sizeOf(b) - sizeOf(a) || lits(a) - lits(b));
+
+    const toCells = c => c.map(x => {
+      if (x === full) return null;
+      const vals = [];
+      for (let v = 0; v < m; v++) if ((x >> v) & 1) vals.push(v);
+      return vals;
+    });
+    return { list: primes.slice(0, maxTerms).map(toCells), more: Math.max(0, primes.length - maxTerms) };
+  }
+
+  /**
+   * 終盤向けの「条件のまとめ」。focus 自身の残り試合の結果ごとに場合分けして、
+   * それぞれ「他の試合がどうなれば確定 / 決定戦か」を短い条件で言い直す。
+   * pend は focus の試合が先頭に並んでいること(code の上位の桁が focus の試合になる)。
+   *
+   * 戻り値:
+   *   own       focus の残り試合数
+   *   tail      場合分け1つあたりのパターン数(= 他の試合の結果の組み合わせ数)
+   *   need      条件を満たす(決定戦を含む)全パターンに共通する結果。cells と同じ形。無ければ null
+   *   needExact need を満たせば必ず条件を満たす(= 必要十分)なら true
+   *   cases     [{ own:[結果番号], best, win, certain, playoff, certainTerms, playoffTerms }]
+   *             best = focus にとって勝ち点が最大の結果, win = その全部が focus の勝ち
+   *             *Terms = { list:[cells], more } / 言い直す必要がない(0件か全件)ときは null
+   */
+  function summarize(problem, pend, focus, certainCodes, playCodes, maxTerms) {
+    const { options } = problem;
+    const k = pend.length, m = options.length;
+    let own = 0;
+    while (own < k && (pend[own].i === focus || pend[own].j === focus)) own++;
+    const rest = k - own;
+    const tail = Math.pow(m, rest);
+    const full = (1 << m) - 1;
+
+    // 条件を満たす全パターンで、試合ごとに出てくる結果の集合
+    const used = new Array(k).fill(0);
+    for (const list of [certainCodes, playCodes]) {
+      for (const code of list) {
+        let x = code;
+        for (let L = k - 1; L >= 0; L--) { used[L] |= 1 << (x % m); x = Math.floor(x / m); }
+      }
+    }
+    const bits = x => { let c = 0; while (x) { x &= x - 1; c++; } return c; };
+    const anyNeed = used.some(u => u !== full);
+    const need = anyNeed ? used.map(u => {
+      if (u === full) return null;
+      const vals = [];
+      for (let v = 0; v < m; v++) if ((u >> v) & 1) vals.push(v);
+      return vals;
+    }) : null;
+    const inCount = certainCodes.length + playCodes.length;
+    const needExact = anyNeed && inCount === used.reduce((s, u) => s * bits(u), 1);
+
+    const gain = (d, v) => (pend[d].i === focus ? options[v].pi : options[v].pj);
+    const isWin = (d, v) => options[v].winner === (pend[d].i === focus ? 'i' : 'j');
+    const bestOf = [];
+    for (let d = 0; d < own; d++) {
+      let b = 0;
+      for (let v = 1; v < m; v++) if (gain(d, v) > gain(d, b)) b = v;
+      bestOf.push(b);
+    }
+
+    const lower = (arr, x) => {
+      let lo = 0, hi = arr.length;
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (arr[mid] < x) lo = mid + 1; else hi = mid; }
+      return lo;
+    };
+    const pad = new Array(own).fill(null);
+    const termsOf = (codes, from) => {
+      if (!codes.length || codes.length === tail) return null;
+      const r = minimize(codes.map(c => c - from), rest, m, maxTerms);
+      return { list: r.list && r.list.map(cells => pad.concat(cells)), more: r.more };
+    };
+
+    const cases = [];
+    const nCases = Math.pow(m, own);
+    for (let oc = 0; oc < nCases; oc++) {
+      const digits = new Array(own);
+      let x = oc;
+      for (let d = own - 1; d >= 0; d--) { digits[d] = x % m; x = Math.floor(x / m); }
+      const from = oc * tail, to = from + tail;
+      const cs = certainCodes.slice(lower(certainCodes, from), lower(certainCodes, to));
+      const ps = playCodes.slice(lower(playCodes, from), lower(playCodes, to));
+      cases.push({
+        own: digits,
+        pts: digits.reduce((s, v, d) => s + gain(d, v), 0),
+        best: digits.every((v, d) => v === bestOf[d]),
+        win: digits.every((v, d) => isWin(d, v)),
+        certain: cs.length, playoff: ps.length,
+        certainTerms: termsOf(cs, from), playoffTerms: termsOf(ps, from),
+      });
+    }
+    cases.sort((a, b) => b.pts - a.pts); // 安定ソートなので、同点は結果番号の順のまま
+
+    return { own, tail, need, needExact, cases };
   }
 
   /**
    * focus 番の参加者について、[lo,hi] に「確定で入る」パターンと「決定戦になる」パターンを集めて圧縮する。
    * focus 自身の試合を先頭に並べ替えて列挙するので、条件が読みやすくなる。
-   * opts: { focus, lo, hi, cap, maxRows }
+   * 全員の残り試合が SUMMARY_MAX_LEFT 以下(終盤)なら、条件を短く言い直した summary も付ける(それ以外は null)。
+   * maxLeft は、残り試合がいちばん多い参加者の残り試合数。
+   * opts: { focus, lo, hi, cap, maxRows, maxTerms }
    */
   function detail(problem, opts) {
     const { n, pending, options } = problem;
@@ -372,6 +588,9 @@
     const { rank, posStart, posSize } = st.ranker;
     const certainCodes = [];
     const playMap = new Map(); // 同順位グループ(mask) → code[]
+    const left = maxLeft(problem);
+    const wantSummary = left <= SUMMARY_MAX_LEFT;
+    const playCodes = [];      // 決定戦になる code すべて(まとめ用。相手を区別しない)
     let stored = 0;
     let overflow = false;
     const STOP = {};
@@ -387,6 +606,7 @@
         let list = playMap.get(mask);
         if (!list) playMap.set(mask, list = []);
         list.push(code);
+        if (wantSummary) playCodes.push(code);
       } else {
         return;
       }
@@ -411,10 +631,20 @@
         return Object.assign({ mask, count: codes.length }, cubes);
       });
 
-    return { focus, lo, hi, order, k, m, overflow, certain, playoffs };
+    const summary = wantSummary && !overflow
+      ? summarize(problem, pend, focus, certainCodes, playCodes, opts.maxTerms || 5) : null;
+
+    return { focus, lo, hi, order, k, m, overflow, certain, playoffs, maxLeft: left, summary };
   }
 
-  const api = { SCALE, pairKey, compile, countPatterns, run, detail, buildCubes, makeRanker };
+  // 残り試合がいちばん多い参加者の、残り試合数
+  function maxLeft(problem) {
+    const left = new Array(problem.n).fill(0);
+    for (const p of problem.pending) { left[p.i]++; left[p.j]++; }
+    return left.reduce((a, b) => Math.max(a, b), 0);
+  }
+
+  const api = { SCALE, SUMMARY_MAX_LEFT, pairKey, compile, countPatterns, run, detail, buildCubes, minimize, maxLeft, makeRanker };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.LeagueEngine = api;
 })(typeof self !== 'undefined' ? self : globalThis);

@@ -1288,6 +1288,124 @@ SANADA < 大岩
     return h('span', {}, `${snap.names[w]} ${o.mark}`);
   }
 
+  // 1試合ぶんの条件。「毘沙門 ○ (vs ファレ・オーエンズ)」のように、どの試合かが分かるよう相手も添える
+  function literalNode(snap, pair, opts, focus) {
+    const { names } = snap;
+    const nodes = [];
+    opts.forEach((o, i) => { if (i) nodes.push(' / '); nodes.push(optionNode(snap, pair, o, focus)); });
+    const first = snap.problem.options[opts[0]];
+    let vs = `${names[pair.i]} vs ${names[pair.j]}`;
+    if (opts.length === 1 && first.winner !== null) {
+      const w = first.winner === 'i' ? pair.i : pair.j;
+      const l = w === pair.i ? pair.j : pair.i;
+      vs = `vs ${names[l === focus ? w : l]}`;   // 名前を出した側(勝者。対象選手が負けるときは対象選手)の相手
+    }
+    return h('span', { class: 'lit' }, nodes, h('small', {}, `(${vs})`));
+  }
+
+  // 「A かつ B かつ C」。cells が null の試合(どの結果でもよい)は出さない
+  function termNodes(snap, d, cells, focus) {
+    const parts = [];
+    cells.forEach((c, v) => {
+      if (!c) return;
+      if (parts.length) parts.push(h('span', { class: 'and' }, 'かつ'));
+      parts.push(literalNode(snap, snap.problem.pending[d.order[v]], c, focus));
+    });
+    return parts.length ? parts : '残りの試合がどんな結果でも';
+  }
+
+  /**
+   * 条件のまとめ(終盤だけ)。「勝てば自力で確定」「勝利が必須」などの文と、
+   * 対象選手の残り試合の結果ごとに「他の試合がどうなればよいか」を並べる。
+   */
+  function summaryBlock(snap, d, focus) {
+    const s = d.summary;
+    if (!s) {
+      return !d.overflow && d.maxLeft > E.SUMMARY_MAX_LEFT
+        ? h('p', { class: 'muted' }, `条件のまとめは、全員の残り試合が${E.SUMMARY_MAX_LEFT}試合以下になると表示します。`)
+        : null;
+    }
+    const label = targetLabel(snap.target);
+    const T = s.tail;
+    const anyPlayoff = s.cases.some(c => c.playoff > 0);
+    const lines = [];
+
+    // 自力で決められるか(残り試合で勝ち点が最大になる結果のとき)
+    const best = s.cases.find(c => c.best);
+    if (s.own && best) {
+      const all = s.own === 1 ? '' : `残り${s.own}試合に全部`;
+      const ifBest = best.win ? `${all}勝てば` : '残り試合が最も良い結果なら';
+      const evenBest = best.win ? `${all}勝っても` : '残り試合が最も良い結果でも';
+      const any = best.certain + best.playoff;
+      if (best.certain === T) {
+        lines.push(h('p', {}, `${ifBest}、他の試合の結果に関係なく `, h('b', {}, `${label} が確定`), 'します（自力で決められます）。'));
+      } else if (any === T) {
+        lines.push(h('p', {}, `${ifBest}、他の試合の結果に関係なく `,
+          h('b', {}, best.certain ? `${label} か決定戦` : '決定戦'), 'になります',
+          best.certain ? '（確定するかどうかは他の試合しだい）。' : '。'));
+      } else if (any === 0) {
+        lines.push(h('p', {}, `${evenBest}、${label} には入れません。`));
+      } else {
+        lines.push(h('p', {}, `${evenBest}、${label} に入れるかは `, h('b', {}, '他の試合の結果しだい'), 'です（自力では決められません）。'));
+      }
+    } else if (!s.own) {
+      lines.push(h('p', {}, `${snap.names[focus]} は全試合を終えています。${label} に入れるかは、他の試合の結果で決まります。`));
+    }
+
+    // 必須の結果(条件を満たす全パターンに共通するもの)
+    if (s.need) {
+      const mine = s.need.map((c, v) => (v < s.own ? c : null));
+      const others = s.need.map((c, v) => (v < s.own ? null : c));
+      const hasMine = mine.some(Boolean), hasOthers = others.some(Boolean);
+      const intro = `${label} に入るには${anyPlayoff ? '（決定戦を含む）' : ''}、`;
+      const exact = s.needExact && !anyPlayoff ? ' これを満たせば確定します。' : null;
+      lines.push(h('p', {}, intro,
+        hasMine ? [termNodes(snap, d, mine, focus), h('b', {}, ' が必須'), 'です。'] : null,
+        hasOthers ? [hasMine ? ' その上で、' : null, termNodes(snap, d, others, focus), h('b', {}, ' が必要'), 'です。'] : null,
+        exact));
+    }
+
+    const termLine = (cls, word, terms) => {
+      const chip = h('span', { class: 'chip ' + cls }, word);
+      if (!terms.list) return h('div', { class: 'sum-line' }, chip, ' になる組み合わせが多いため、下の表を見てください。');
+      if (terms.list.length === 1 && !terms.more) {
+        return h('div', { class: 'sum-line' }, chip, ' になるのは、', termNodes(snap, d, terms.list[0], focus), ' のとき。');
+      }
+      return h('div', { class: 'sum-line' }, chip, ' になるのは、次のいずれかのとき。',
+        h('ul', {},
+          terms.list.map(cells => h('li', {}, termNodes(snap, d, cells, focus))),
+          terms.more ? h('li', { class: 'muted' }, `ほか ${fmt(terms.more)} 通りの組み合わせ（下の表を見てください）`) : null));
+    };
+
+    const caseNode = c => {
+      const any = c.certain + c.playoff;
+      const verdict = c.certain === T ? h('span', { class: 'chip ok' }, '確定')
+        : any === T ? h('span', { class: 'chip warn' }, c.certain ? '確定か決定戦' : '決定戦')
+          : any === 0 ? h('span', { class: 'chip ng' }, '可能性なし')
+            : h('span', { class: 'chip' }, '他の試合しだい');
+      const mine = [];
+      c.own.forEach((v, x) => {
+        if (x) mine.push('・');
+        mine.push(literalNode(snap, snap.problem.pending[d.order[x]], [v], focus));
+      });
+      const body = [];
+      if (c.certainTerms) body.push(termLine('ok', '確定', c.certainTerms));
+      // 確定か決定戦のどちらかに必ずなるなら、確定の条件だけ書けば足りる
+      if (c.playoffTerms && !(any === T && c.certainTerms)) body.push(termLine('warn', '決定戦', c.playoffTerms));
+      if (body.length) {
+        body.push(h('div', { class: 'sum-line muted' }, any === T ? 'それ以外は決定戦になります。' : `それ以外は ${label} に入れません。`));
+      }
+      return h('li', {},
+        h('div', { class: 'case-head' }, s.own ? [h('span', {}, mine, ' の場合')] : h('span', {}, '他の試合の結果'), verdict),
+        body);
+    };
+
+    return h('div', { class: 'sum' },
+      h('h3', {}, 'まとめ'),
+      lines,
+      h('ul', { class: 'cases' }, s.cases.map(caseNode)));
+  }
+
   const boardsDialog = (title, body) => openDialog(title, body, [{ label: '閉じる', cls: 'primary' }], { wide: true });
 
   const condId = p => `cond-${p}`;
@@ -1363,7 +1481,7 @@ SANADA < 大岩
         onclick: sim.static ? null : () => B.show(snap, d, x, boardsDialog),
       }, fmt(x.row.count)))));
 
-    return h('section', cardAttrs('card pat'), head, summary, notes,
+    return h('section', cardAttrs('card pat'), head, summary, notes, summaryBlock(snap, d, focus),
       h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, thead), h('tbody', {}, tbody))),
       all.length > shown.length
         ? h('div', { style: 'margin-top:10px' },

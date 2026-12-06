@@ -107,6 +107,117 @@ test('不正なインポートは分かりやすいエラーになる', () => {
   assert.throws(() => M.parseImport('{'), /JSON/);
 });
 
+// ── 条件のまとめ(終盤) ──
+
+// cells(試合ごとの「取り得る結果」。null はどれでもよい)に当てはまる code をすべて返す
+function codesOf(cells, m) {
+  let list = [0];
+  for (const c of cells) {
+    const vals = c || Array.from({ length: m }, (_, v) => v);
+    list = list.flatMap(code => vals.map(v => code * m + v));
+  }
+  return list;
+}
+
+test('まとめ: 3人総当たり・全員残り2戦の場合分けが手計算と合う', () => {
+  // A の試合を先に並べると、未実施は A-B, A-C, B-C。1位を狙う
+  //  2勝: 1位確定 / 1勝1敗: 自分に勝った相手が B-C も勝てば脱落、負ければ三すくみで決定戦 / 2敗: 脱落
+  const p = problemOf(league(['A', 'B', 'C'], []));
+  const s = E.detail(p, { focus: 0, lo: 1, hi: 1 }).summary;
+  assert.strictEqual(s.own, 2);
+  assert.strictEqual(s.tail, 2);
+  assert.strictEqual(s.need, null, 'どの試合も、勝っても負けても可能性が残る');
+  assert.deepStrictEqual(s.cases.map(c => [c.own, c.best, c.certain, c.playoff]), [
+    [[0, 0], true, 2, 0],    // B にも C にも勝ち
+    [[0, 1], false, 0, 1],   // B に勝ち、C に負け
+    [[1, 0], false, 0, 1],   // B に負け、C に勝ち
+    [[1, 1], false, 0, 0],
+  ]);
+  assert.strictEqual(s.cases[0].win, true);
+  assert.strictEqual(s.cases[0].certainTerms, null, '全パターンで確定するので条件は不要');
+  // B に勝ち C に負けたら、B が C に勝つ(B-C は B が先 = 結果0)ときだけ決定戦
+  assert.deepStrictEqual(s.cases[1].playoffTerms, { list: [[null, null, [0]]], more: 0 });
+  assert.deepStrictEqual(s.cases[2].playoffTerms, { list: [[null, null, [1]]], more: 0 });
+});
+
+test('まとめ: 勝利が必須のときは need に出る', () => {
+  // B>C は消化済み。A が1位になるには B に勝つのが必須(負けると B が勝ち点4で届かない)
+  const p = problemOf(league(['A', 'B', 'C'], [{ a: 'B', b: 'C', outcome: 'win', winner: 'B' }]));
+  const d = E.detail(p, { focus: 0, lo: 1, hi: 1 });
+  assert.deepStrictEqual(d.order.map(x => [p.pending[x].i, p.pending[x].j]), [[0, 1], [0, 2]]);
+  const s = d.summary;
+  assert.deepStrictEqual(s.need, [[0], null]);
+  assert.strictEqual(s.needExact, true, 'B に勝てば、確定か決定戦のどちらかには必ずなる');
+  assert.deepStrictEqual(s.cases.map(c => [c.certain, c.playoff]), [[1, 0], [0, 1], [0, 0], [0, 0]]);
+});
+
+test('まとめ: 言い直した条件は、元のパターンと過不足なく一致する', () => {
+  // 6人総当たりの最後の2節(全員残り2戦)。未実施6試合
+  const names = 'ABCDEF'.split('');
+  const left = new Set(['A|B', 'C|D', 'E|F', 'A|C', 'B|E', 'D|F']);
+  const matches = [];
+  for (let i = 0; i < 6; i++) for (let j = i + 1; j < 6; j++) {
+    if (left.has(names[i] + '|' + names[j])) continue;
+    matches.push({ a: names[i], b: names[j], outcome: 'win', winner: (i * 7 + j * 3) % 5 < 3 ? names[i] : names[j] });
+  }
+  for (const outs of [M.defaultOutcomes(), M.defaultOutcomes().map(o => Object.assign(o, { simulate: o.id === 'win' || o.id === 'draw' }))]) {
+    const p = problemOf(league(names, matches, outs));
+    assert.strictEqual(E.maxLeft(p), 2);
+    const m = p.options.length;
+    for (const [lo, hi] of [[1, 1], [1, 2], [1, 3], [2, 2]]) {
+      for (let focus = 0; focus < p.n; focus++) {
+        const d = E.detail(p, { focus, lo, hi, maxTerms: Infinity });
+        const s = d.summary;
+        const certain = new Set(d.certain.rows.flatMap(r => codesOf(r.cells, m)));
+        const playoff = new Set(d.playoffs.flatMap(g => g.rows.flatMap(r => codesOf(r.cells, m))));
+        assert.strictEqual(certain.size, d.certain.count);
+        assert.strictEqual(s.cases.length, Math.pow(m, s.own));
+        assert.strictEqual(s.cases.reduce((t, c) => t + c.certain, 0), certain.size);
+        assert.strictEqual(s.cases.reduce((t, c) => t + c.playoff, 0), playoff.size);
+
+        for (const c of s.cases) {
+          const prefix = c.own.map(v => [v]);
+          const check = (terms, count, set, what) => {
+            if (!terms) { assert.ok(count === 0 || count === s.tail, what + ': 条件なしは0件か全件のときだけ'); return; }
+            assert.ok(terms.list, what + ': 終盤の規模なら必ず言い直せる');
+            const got = new Set();
+            for (const cells of terms.list) {
+              assert.ok(cells.slice(0, s.own).every(x => x === null), '自分の試合は場合分けの側に出す');
+              for (const code of codesOf(prefix.concat(cells.slice(s.own)), m)) {
+                assert.ok(set.has(code), what + ': 条件が元のパターンからはみ出している');
+                got.add(code);
+              }
+            }
+            assert.strictEqual(got.size, count, what + ': 条件が元のパターンを言い尽くしていない');
+          };
+          check(c.certainTerms, c.certain, certain, `確定 focus=${focus} ${lo}-${hi}`);
+          check(c.playoffTerms, c.playoff, playoff, `決定戦 focus=${focus} ${lo}-${hi}`);
+        }
+
+        // need は、条件を満たす全パターンに共通する結果
+        if (s.need) {
+          const inNeed = new Set(codesOf(s.need, m));
+          for (const code of [...certain, ...playoff]) assert.ok(inNeed.has(code), 'need から外れたパターンがある');
+          assert.strictEqual(s.needExact, inNeed.size === certain.size + playoff.size);
+        }
+      }
+    }
+  }
+});
+
+test('まとめ: 重なりを許すと、重ならない行より短くまとまる', () => {
+  // 「0番の試合が結果0」または「1番の試合が結果0」= 3通り。重ならない行では2行目が (結果1, 結果0) になる
+  const r = E.minimize([0, 1, 2], 2, 2, 10);
+  assert.deepStrictEqual(r, { list: [[[0], null], [null, [0]]], more: 0 });
+  assert.deepStrictEqual(E.buildCubes([0, 1, 2], 2, 2, 10).rows.map(x => x.cells), [[[0], null], [[1], [0]]]);
+});
+
+test('まとめ: 序盤(誰かの残り試合が3戦以上)では作らない', () => {
+  const p = problemOf(league(['A', 'B', 'C', 'D'], []));
+  assert.strictEqual(E.maxLeft(p), 3);
+  assert.strictEqual(E.detail(p, { focus: 0, lo: 1, hi: 2 }).summary, null);
+});
+
 // ── 元のCLI(league.js)との突き合わせ ──
 function parseCliDistribution(out, n) {
   const hist = {};

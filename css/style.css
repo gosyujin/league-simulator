@@ -275,6 +275,19 @@ progress { width: min(100%, 320px); height: 10px; accent-color: var(--accent); }
 .pat tbody tr:first-child td { border-top: 0; }
 .stale { opacity: .45; }
 
+/* 条件のまとめ(終盤だけ) */
+.sum { background: var(--surface-2); border-radius: 8px; padding: 10px 14px; margin: 0 0 12px; font-size: .9rem; }
+.sum h3 { margin: 0 0 6px; font-size: .95rem; }
+.sum p { margin: 0 0 4px; }
+.sum ul { margin: 2px 0 2px; padding-left: 1.4em; }
+.sum li { font-size: inherit; }
+.sum .cases { list-style: none; padding: 0; margin: 10px 0 0; }
+.sum .cases > li { border-top: 1px solid var(--line); padding: 8px 0 4px; }
+.sum .case-head { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; font-weight: 600; }
+.sum .sum-line { margin: 4px 0 0 1em; }
+.sum .lit small { margin-left: 3px; font-weight: 400; font-size: .78rem; }
+.sum .and { color: var(--muted); font-size: .8rem; margin: 0 .5em; }
+
 details { margin-top: 8px; }
 summary { cursor: pointer; font-weight: 600; color: var(--muted); }
 details p, details li { font-size: .9rem; }
