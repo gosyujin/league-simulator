@@ -181,6 +181,7 @@ SANADA < 大岩
   }
 
   const cur = () => state.leagues.find(l => l.id === state.currentId);
+  const leaguesByName = () => [...state.leagues].sort(M.compareByName); // 一覧に出すときの並び(名前順)
   const outcomeOf = (lg, id) => lg.outcomes.find(o => o.id === id);
 
   function load() {
@@ -355,7 +356,7 @@ SANADA < 大岩
       h('div', { class: 'appbar-row' },
         h('span', { class: 'brand' }, '🏆 リーグ戦シミュレーター'),
         h('select', { 'aria-label': 'リーグを選択', onchange: e => switchLeague(e.target.value) },
-          state.leagues.map(l => h('option', { value: l.id, selected: l.id === lg.id }, l.name))),
+          leaguesByName().map(l => h('option', { value: l.id, selected: l.id === lg.id }, l.name))),
         h('button', { class: 'btn small', onclick: createLeague }, '＋ 新規リーグ'),
         h('span', { class: 'spacer' }),
         h('button', { class: 'btn', onclick: staticDialog, title: '結果を1枚の静的HTMLとして保存(GitHub Pagesなどに置けます)' }, 'HTMLで保存'),
@@ -423,7 +424,7 @@ SANADA < 大岩
     cancelSim();
     state.leagues = state.leagues.filter(l => l.id !== lg.id);
     if (!state.leagues.length) state.leagues.push(M.newLeague('リーグ1'));
-    state.currentId = state.leagues[0].id;
+    state.currentId = leaguesByName()[0].id;
     state.sim = freshSim();
     save(); render();
   }

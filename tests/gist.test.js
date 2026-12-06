@@ -194,8 +194,8 @@ test('差分: 同じ / 端末のみ / Gistのみ / 内容が違う / 読めな�
   assert.strictEqual(byId.ro.name, 'Gistのみ');
   assert.strictEqual(byId.bad.status, 'broken');
   assert.ok(byId.bad.error);
-  // 並びは「この端末のリーグ → Gistのみ」
-  assert.deepStrictEqual(plan.map(r => r.id), ['s', 'lo', 'd', 'ro', 'bad']);
+  // 並びは名前順(端末にあるか Gist にあるかは問わない)
+  assert.deepStrictEqual(plan.map(r => r.name), ['Gistのみ', G.fileName('bad'), '違う', '端末のみ', '同じ']);
 });
 
 test('内容の比較はキーの順番に左右されない(新規作成直後と読み込み直しで同じ)', () => {

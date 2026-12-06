@@ -198,7 +198,7 @@
   const signature = (M, lg) => stableStringify(M.serializeLeague(lg));
 
   /**
-   * ローカルのリーグ一覧とGistのファイルを突き合わせる。
+   * ローカルのリーグ一覧とGistのファイルを突き合わせる。行は名前順に並べる。
    * 行: { id, file, name, local, remote, error, status, newer }
    *   status: 'same' | 'local-only' | 'remote-only' | 'differs' | 'broken'(Gist側が読めない)
    *   newer:  'local' | 'remote' | null(更新日時が両方あり、違うときだけ)
@@ -238,7 +238,7 @@
         if (row.status === 'differs' && typeof a === 'number' && typeof b === 'number' && a !== b) row.newer = a > b ? 'local' : 'remote';
       }
     }
-    return rows.concat(remoteOnly);
+    return rows.concat(remoteOnly).sort(M.compareByName);
   }
 
   const api = {

@@ -146,6 +146,10 @@
     return lg;
   }
 
+  // リーグの一覧を名前順に並べるための比較(「リーグ2」が「リーグ10」より前に来るよう、数字は数として比べる)
+  const nameCollator = new Intl.Collator('ja', { numeric: true });
+  const compareByName = (a, b) => nameCollator.compare(a.name, b.name);
+
   function exportFile(leagues, opts) {
     return {
       app: APP_ID, version: FORMAT_VERSION,
@@ -305,7 +309,7 @@
     return raws.map(raw => deserializeLeague(raw, opts));
   }
 
-  const api = { MAX_PARTICIPANTS, ID_PATTERN, makeId, defaultOutcomes, newLeague, serializeLeague, deserializeLeague, exportFile, parseImport };
+  const api = { MAX_PARTICIPANTS, ID_PATTERN, makeId, defaultOutcomes, newLeague, serializeLeague, deserializeLeague, exportFile, parseImport, compareByName };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.LeagueModel = api;
 })(typeof self !== 'undefined' ? self : globalThis);
