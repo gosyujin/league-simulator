@@ -386,9 +386,14 @@
       cases.sort((a, b) => b.pts - a.pts); // 安定ソートなので、同点は結果番号の順のまま
 
       // 自分の結果の組(キューブ)をすべて挙げておく。own は多くても2試合なので総当たりで足りる
+      // cost は文にしたときの長さの目安。どれでもよい=0 / 結果1つ(「引き分け」)=1 / 複数(「負け以外」「勝ちか引き分け」)=2以上
       const cubes = [];
+      const costOf = mask => { const b = bits(mask); return mask === full ? 0 : b === 1 ? 1 : b === m - 1 ? 2 : b; };
       const build = (t, masks, list) => {
-        if (t === o.length) { cubes.push({ masks: masks.slice(), list: list.slice() }); return; }
+        if (t === o.length) {
+          cubes.push({ masks: masks.slice(), list: list.slice(), cost: masks.reduce((c, mask) => c + costOf(mask), 0) });
+          return;
+        }
         for (let mask = 1; mask <= full; mask++) {
           const next = [];
           for (const base of list) for (const v of valsOf(mask)) next.push(base * m + v);
@@ -421,12 +426,15 @@
           for (const c of todo) allowed.add(c);
           const picked = [];
           while (todo.size) {
-            let best = null, bestGain = 0, bestSize = 0;
+            // 一度に多くの場合を言える組を選ぶ。同じなら短く書ける組にする。
+            // 前のグループで述べた結果を含めてよいのは短くなるときだけ(「勝ちで確定」の次は「負け以外」ではなく「引き分け」)
+            let best = null, bestGain = 0, bestCost = 0, bestSize = 0;
             for (const cube of cubes) {
               if (!cube.list.every(c => allowed.has(c))) continue;
               const gain = cube.list.reduce((s, c) => s + (todo.has(c) ? 1 : 0), 0);
-              if (gain > bestGain || (gain === bestGain && gain > 0 && cube.list.length > bestSize)) {
-                best = cube; bestGain = gain; bestSize = cube.list.length;
+              if (gain === 0 || gain < bestGain) continue;
+              if (gain > bestGain || cube.cost < bestCost || (cube.cost === bestCost && cube.list.length > bestSize)) {
+                best = cube; bestGain = gain; bestCost = cube.cost; bestSize = cube.list.length;
               }
             }
             picked.push(best.masks.map(mask => (mask === full ? null : valsOf(mask))));

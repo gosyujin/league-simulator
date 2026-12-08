@@ -352,9 +352,35 @@ test('突破条件: 入れない理由(勝ち点で届かない / 直接対決�
   assert.deepStrictEqual(whyOf(ov1[0]), ['tie']);
   assert.deepStrictEqual(whyOf(ov1[1]), ['pts']);
 
-  // ちょうど2位を狙うとき、A は勝つ(引き分ける)と1位になって外れる。順位が上すぎる場合は理由を付けない
+  // ちょうど2位を狙うとき、A は勝つと1位になって外れる。順位が上すぎる場合は理由を付けない
   const ov2 = E.run(two, { mode: 'exhaustive', lo: 2, hi: 2 }).overview;
   assert.deepStrictEqual(whyOf(ov2[0]), [null]);
+});
+
+test('突破条件: 前に述べた結果は、短くなるときだけ含める(「勝ち」の次は「負け以外」ではなく「引き分け」)', () => {
+  // 引き分けも予測に含める。A=4, B=2, C=2, D=2 で A-B だけ未実施。B の残り1試合の結果で場合分けする
+  const win = (a, b) => ({ a, b, outcome: 'win', winner: a });
+  const outcomes = M.defaultOutcomes().map(o => (o.id === 'draw' ? Object.assign({}, o, { simulate: true }) : o));
+  const p = problemOf(league(['A', 'B', 'C', 'D'],
+    [win('A', 'C'), win('A', 'D'), win('B', 'C'), win('D', 'B'), win('C', 'D')], outcomes));
+  assert.deepStrictEqual(p.options.map(o => o.winner), ['i', 'j', null]);
+  const W_B = 1, DRAW = 2;   // 結果番号: B の勝ち / 引き分け(0 は A の勝ち)
+  const shape = pl => pl.groups.map(g => [g.cls, g.cubes, g.rest]);
+
+  // 2位以内: 勝ち(A4 B4)=確定 / 引き分け(A5 B3)=確定 / 負け(B・C・D が2点の三すくみ)=決定戦
+  const within = E.run(p, { mode: 'exhaustive', lo: 1, hi: 2 }).overview;
+  assert.deepStrictEqual(shape(within[1]), [
+    ['C', [[[W_B, DRAW]]], false],   // 同じ見込みの結果は「負け以外」とまとめる
+    ['P', [[null]], true],
+  ]);
+
+  // ちょうど2位: 勝ち(直接対決で A を上回り1位)=外れる / 引き分け=2位で確定 / 負け=決定戦
+  const exact = E.run(p, { mode: 'exhaustive', lo: 2, hi: 2 }).overview;
+  assert.deepStrictEqual(shape(exact[1]), [
+    ['X', [[[W_B]]], false],
+    ['C', [[[DRAW]]], false],        // 勝ちは述べ済みだが「負け以外」にはせず「引き分け」と書く
+    ['P', [[null]], true],
+  ]);
 });
 
 test('突破条件: 序盤とランダム抽出では作らない', () => {
