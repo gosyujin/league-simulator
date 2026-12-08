@@ -243,6 +243,16 @@
             for (let q = 0; q < n; q++) if (posStart[q] === s) mask |= 1 << q;
             ties.set(mask, (ties.get(mask) || 0) + 1);
           }
+        } else if (ov) {
+          // 圏外になった理由も集める(突破条件に「勝ち点で届かない」などと添えるため)
+          let why = WHY_HIGH;
+          if (s > hi) {
+            const pv = st.pts[p];
+            let above = 0;
+            for (let q = 0; q < n; q++) if (st.pts[q] > pv) above++;
+            why = above >= hi ? WHY_PTS : WHY_TIE;
+          }
+          ov.miss(p, code, why);
         }
       }
       processed++;
@@ -281,7 +291,8 @@
 
   /**
    * 参加者ごとに、自分の残り試合の結果で場合分けして「確定 / 決定戦 / 他の試合しだい / 可能性なし」を集める。
-   * run() の列挙の中から add(p, code, isCertain) を呼び、最後に finish() で次の形にまとめる。
+   * run() の列挙の中から、入れるパターンでは add(p, code, isCertain)、圏外のパターンでは miss(p, code, 理由) を呼び、
+   * 最後に finish() で次の形にまとめる。
    *
    * finish() の戻り値: 参加者ごとの配列
    *   status  'done'=どの結果でも確定 / 'none'=可能性なし / 'open'=まだ決まっていない
@@ -293,6 +304,9 @@
    *     need    'O' のとき、入れる全パターンに共通する他の試合の結果(長さ k。制約のない試合と自分の試合は null)。
    *             共通する結果が無いとき、OVERVIEW_MAX_NEED 試合を超えるときは null
    *     exact   need を満たせば必ず入れる(必要十分)なら true
+   *     why     'X' のとき、入れない理由: 'pts'=勝ち点で届かない(自分より勝ち点の多い人が枠の数以上いる) /
+   *             'tie'=勝ち点は並ぶが直接対決で下回る / 'either'=パターンによってどちらか /
+   *             null=それ以外(ちょうど○位を狙っていて順位が上になりすぎる場合を含む)
    *     cases   このグループに入る自分の結果 [[結果番号]]
    *     cubes   cases を短く言い直したもの [[結果番号の配列 | null(どれでもよい)]]。
    *             前のグループで述べた結果を含んでもよい(「それ以外」の意味で読む)
@@ -308,10 +322,12 @@
     const certain = nCases.map(c => new Float64Array(c));
     const playoff = nCases.map(c => new Float64Array(c));
     const used = nCases.map(c => new Int32Array(c * k)); // used[p][場合*k + 試合] = 入れるパターンで出てきた結果の集合
+    const why = nCases.map(c => new Uint8Array(c));      // why[p][場合] = 圏外のパターンで出てきた理由(WHY_*)の集合
     const cur = new Int32Array(k);
     let curCode = -1;
 
-    function add(p, code, isCertain) {
+    // code のパターンが、p の「自分の結果」の何番目の場合に当たるか
+    function caseOf(p, code) {
       if (code !== curCode) {
         let x = code;
         for (let d = k - 1; d >= 0; d--) { cur[d] = x % m; x = (x - cur[d]) / m; }
@@ -320,6 +336,13 @@
       const o = own[p];
       let c = 0;
       for (let t = 0; t < o.length; t++) c = c * m + cur[o[t]];
+      return c;
+    }
+
+    function miss(p, code, reason) { why[p][caseOf(p, code)] |= reason; }
+
+    function add(p, code, isCertain) {
+      const c = caseOf(p, code);
       if (isCertain) certain[p][c]++; else playoff[p][c]++;
       const u = used[p], base = c * k;
       for (let d = 0; d < k; d++) u[base + d] |= 1 << cur[d];
@@ -340,7 +363,7 @@
         const cert = certain[p][c], play = playoff[p][c], any = cert + play;
         const cls = cert === tail ? 'C' : any === tail ? (cert ? 'CP' : 'P') : any === 0 ? 'X' : 'O';
         const it = {
-          index: c, own: digits, cls, result: null, need: null, exact: false,
+          index: c, own: digits, cls, result: null, need: null, exact: false, why: why[p][c],
           pts: digits.reduce((s, v, t) => s + (pending[o[t]].i === p ? options[v].pi : options[v].pj), 0),
         };
         if (cls === 'O') {
@@ -385,10 +408,11 @@
           if (!g) {
             groups.push(g = {
               key, cls: c.cls, result: c.result,
-              need: level === 0 ? c.need : null, exact: level === 0 && c.exact, items: [],
+              need: level === 0 ? c.need : null, exact: level === 0 && c.exact, why: 0, items: [],
             });
           }
           if (g.result !== c.result) g.result = 'both';
+          g.why |= c.why;
           g.items.push(c);
         }
         const allowed = new Set(); // ここまでのグループで述べた結果(含めてもよい)
@@ -410,6 +434,7 @@
           }
           return {
             cls: g.cls, result: g.result, need: g.need, exact: g.exact,
+            why: g.cls === 'X' ? WHY_NAME[g.why] || null : null,
             cases: g.items.map(c => c.own),
             cubes: picked,
             rest: picked.length === 1 && picked[0].every(c => c === null),
@@ -423,7 +448,7 @@
       return { status, own: o, level, groups };
     }
 
-    return { add, finish: () => own.map((_, p) => finishOne(p)) };
+    return { add, miss, finish: () => own.map((_, p) => finishOne(p)) };
   }
 
   // ─────────────────────────────────────────────
@@ -518,6 +543,12 @@
   // ─────────────────────────────────────────────
   // 条件のまとめ（終盤用）
   // ─────────────────────────────────────────────
+
+  // 圏外になった理由(ビットの集合で持つ)
+  const WHY_PTS = 1;    // 自分より勝ち点の多い人が、枠の数以上いる
+  const WHY_TIE = 2;    // 勝ち点は枠に届くが、同点どうしの直接対決で下回る
+  const WHY_HIGH = 4;   // 順位が上になりすぎる(「ちょうど○位」を狙うときだけ)
+  const WHY_NAME = { [WHY_PTS]: 'pts', [WHY_TIE]: 'tie', [WHY_PTS | WHY_TIE]: 'either' };
 
   const SUMMARY_MAX_LEFT = 2;      // 全員の残り試合がこれ以下のときだけ、まとめを作る
   const OVERVIEW_MAX_NEED = 3;     // 突破条件の1行に書く「他の試合の結果」は、この試合数まで

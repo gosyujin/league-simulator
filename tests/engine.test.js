@@ -228,11 +228,12 @@ test('突破条件: 3人総当たり・全員残り2戦のグループ分けが�
   assert.strictEqual(ov[0].status, 'open');
   assert.deepStrictEqual(ov[0].own, [0, 1]);
   assert.deepStrictEqual(ov[0].groups, [
-    { cls: 'C', result: null, need: null, exact: false, cases: [[0, 0]], cubes: [[[0], [0]]], rest: false },
+    { cls: 'C', result: null, need: null, exact: false, why: null, cases: [[0, 0]], cubes: [[[0], [0]]], rest: false },
     // 2勝は前のグループで述べたので「B に勝ち」だけで足りる
-    { cls: 'O', result: 'playoff', need: [null, null, [0]], exact: true, cases: [[0, 1]], cubes: [[[0], null]], rest: false },
-    { cls: 'O', result: 'playoff', need: [null, null, [1]], exact: true, cases: [[1, 0]], cubes: [[null, [0]]], rest: false },
-    { cls: 'X', result: null, need: null, exact: false, cases: [[1, 1]], cubes: [[null, null]], rest: true },
+    { cls: 'O', result: 'playoff', need: [null, null, [0]], exact: true, why: null, cases: [[0, 1]], cubes: [[[0], null]], rest: false },
+    { cls: 'O', result: 'playoff', need: [null, null, [1]], exact: true, why: null, cases: [[1, 0]], cubes: [[null, [0]]], rest: false },
+    // 2敗だと勝ち点0。B と C は A から勝ち点を取っているので、勝ち点で届かない
+    { cls: 'X', result: null, need: null, exact: false, why: 'pts', cases: [[1, 1]], cubes: [[null, null]], rest: true },
   ]);
 });
 
@@ -321,6 +322,39 @@ test('突破条件: 全員分の集計が、1人ずつ調べた条件(detail)と
   console.log(`     他力のグループ ${openGroups} / need あり ${needShown} / level ${[...levels].sort().join(',')}`);
   assert.ok(openGroups > 20 && needShown > 5, '他の試合しだいのグループを十分に検証できている');
   assert.ok(levels.has(0) && levels.has(1), 'まとめ直しのあり・なしの両方を検証できている');
+});
+
+test('突破条件: 入れない理由(勝ち点で届かない / 直接対決で下回る)が付く', () => {
+  const win = (a, b) => ({ a, b, outcome: 'win', winner: a });
+  const whyOf = pl => pl.groups.filter(g => g.cls === 'X').map(g => g.why);
+
+  // 上位4人(A〜D)が勝ち点8で並び、最終戦が A-D / B-C の直接対決。2位以内は勝った2人で、負けた2人は勝ち点で届かない
+  const four = problemOf(league(['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'], [
+    win('A', 'B'), win('B', 'D'), win('D', 'C'), win('C', 'A'),
+    win('E', 'G'), win('G', 'F'), win('F', 'H'), win('H', 'E'),
+    win('E', 'A'), win('A', 'F'), win('A', 'G'), win('A', 'H'),
+    win('B', 'E'), win('F', 'B'), win('B', 'G'), win('B', 'H'),
+    win('C', 'E'), win('C', 'F'), win('G', 'C'), win('C', 'H'),
+    win('D', 'E'), win('D', 'F'), win('D', 'G'), win('H', 'D'),
+  ]));
+  const ov4 = E.run(four, { mode: 'exhaustive', lo: 1, hi: 2 }).overview;
+  for (let p = 0; p < 4; p++) {
+    assert.strictEqual(ov4[p].groups[0].cls, 'C', '勝てば確定');
+    assert.strictEqual(ov4[p].groups[0].why, null, '入れるグループには理由を付けない');
+    assert.deepStrictEqual(whyOf(ov4[p]), ['pts'], '負けたら勝ち点で届かない');
+  }
+
+  // A=4, B=2 で A-B だけ未実施。A は負けると B と勝ち点4で並び、直接対決で下回る。B は勝てなければ勝ち点で届かない
+  const two = problemOf(league(['A', 'B', 'C', 'D'], [
+    win('A', 'C'), win('A', 'D'), win('B', 'C'), win('D', 'B'), win('C', 'D'),
+  ]));
+  const ov1 = E.run(two, { mode: 'exhaustive', lo: 1, hi: 1 }).overview;
+  assert.deepStrictEqual(whyOf(ov1[0]), ['tie']);
+  assert.deepStrictEqual(whyOf(ov1[1]), ['pts']);
+
+  // ちょうど2位を狙うとき、A は勝つ(引き分ける)と1位になって外れる。順位が上すぎる場合は理由を付けない
+  const ov2 = E.run(two, { mode: 'exhaustive', lo: 2, hi: 2 }).overview;
+  assert.deepStrictEqual(whyOf(ov2[0]), [null]);
 });
 
 test('突破条件: 序盤とランダム抽出では作らない', () => {

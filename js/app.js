@@ -1300,6 +1300,8 @@ SANADA < 大岩
       return opt.winner !== null && (opt.winner === 'i' ? pair.i : pair.j) !== p;
     };
     const resultWord = { certain: '確定', playoff: '決定戦', both: '確定か決定戦' };
+    // 入れない理由。直接対決どうしの行を並べても「勝てば全員入れる」と読めないよう、終わりの理由を添える
+    const whyWord = { pts: '（勝ち点で届かない）', tie: '（同点の直接対決で下回る）', either: '（勝ち点か直接対決で下回る）' };
 
     return pl.groups.map(g => {
       const needText = g.need
@@ -1309,7 +1311,7 @@ SANADA < 大岩
       if (g.cls === 'C') body = '確定';
       else if (g.cls === 'CP') body = '確定か決定戦';
       else if (g.cls === 'P') body = '決定戦';
-      else if (out) body = '終わり';
+      else if (out) body = '終わり' + (whyWord[g.why] || '');
       else if (g.exact) { body = `${needText}なら${resultWord[g.result]}`; comma = '、'; }   // 必要十分な条件が1つに書ける
       else {
         body = g.result === 'playoff' ? '他力で決定戦の可能性あり' : exactRank ? `他力で${label}の可能性あり` : '他力で突破可能';
@@ -1320,12 +1322,12 @@ SANADA < 大岩
       if (g.rest) {
         if (pl.groups.length === 1) return `自分の結果に関係なく${comma}${body}`;
         // 残り1試合で、残った結果が負けだけなら「負けたら / 負けても」と書く
-        if (pl.own.length === 1 && g.cases.every(c => isLoss(pl.own[0], c[0]))) return out ? '負けたら終わり' : `負けても${comma}${body}`;
+        if (pl.own.length === 1 && g.cases.every(c => isLoss(pl.own[0], c[0]))) return out ? `負けたら${body}` : `負けても${comma}${body}`;
         return `それ以外は${comma}${body}`;
       }
       const lits = g.cubes.map(cube => cube
         .map((c, t) => (c ? ownLiteral(snap, p, pl.own[t], c) : null)).filter(Boolean).join('、')).join('、または ');
-      return out ? `${lits}なら終わり` : open ? `${lits}の上で${comma}${body}` : `${lits}で${body}`;
+      return out ? `${lits}なら${body}` : open ? `${lits}の上で${comma}${body}` : `${lits}で${body}`;
     }).join('。');
   }
 
